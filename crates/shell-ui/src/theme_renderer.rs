@@ -279,17 +279,14 @@ fn render_window_list(
     let urgent_background = style.and_then(|s| s.urgent_background);
     let hover_background = style.and_then(|s| s.hover_background);
     let foreground = style.and_then(|s| s.foreground);
-    let muted = style.and_then(|s| s.foreground).or(foreground);
 
-    for (index, window_info) in snapshot.windows.iter().enumerate() {
+    for window_info in &snapshot.windows {
         let item = render_window_item(
-            index,
             window_info,
             active_background,
             urgent_background,
             hover_background,
             foreground,
-            muted,
             cx,
         );
         element = element.child(item);
@@ -297,15 +294,12 @@ fn render_window_list(
     element
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_window_item(
-    index: usize,
     window_info: &WindowInfo,
     active_background: Option<ColorValue>,
     urgent_background: Option<ColorValue>,
     hover_background: Option<ColorValue>,
     foreground: Option<ColorValue>,
-    _muted: Option<ColorValue>,
     cx: &mut gpui::Context<BarView>,
 ) -> Stateful<Div> {
     let key = window_info.key;
@@ -322,7 +316,7 @@ fn render_window_item(
     });
 
     let mut item = div()
-        .id(("winshell-window-item", index))
+        .id(("winshell-window-item", window_info.key.hwnd.0))
         .flex()
         .flex_row()
         .items_center()

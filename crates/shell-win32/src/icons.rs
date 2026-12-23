@@ -88,7 +88,7 @@ fn worker_loop(
             && icon_res_tx.try_send(bitmap).is_err()
         {
             tracing::warn!(
-                code = %ErrorCode::EWin32IconTimeout,
+                code = %ErrorCode::EWin32QueueFull,
                 "Icon response queue is full; dropping icon for '{}'",
                 request.path
             );

@@ -23,10 +23,14 @@ pub fn extract_hwnd(window: &gpui::Window) -> Option<isize> {
     }
 }
 
+type WakeCallback = Arc<dyn Fn() + Send + Sync>;
+
 struct AppBarShared {
     original_wndproc: AtomicIsize,
     pos_changed: AtomicBool,
     fullscreen_occluded: AtomicBool,
+    /// Non-blocking wake callback invoked on ABN_POSCHANGED / ABN_FULLSCREENAPP.
+    wake: Mutex<Option<WakeCallback>>,
 }
 
 static APPBAR_REGISTRY: OnceLock<Mutex<HashMap<isize, Arc<AppBarShared>>>> = OnceLock::new();
@@ -52,9 +56,11 @@ unsafe extern "system" fn appbar_subclass_proc(
     };
 
     if message == APPBAR_CALLBACK_MESSAGE {
+        let mut notified = false;
         match wparam.0 as u32 {
             ABN_POSCHANGED => {
                 shared.pos_changed.store(true, Ordering::SeqCst);
+                notified = true;
             }
             ABN_FULLSCREENAPP => {
                 let occluded = lparam.0 != 0;
@@ -67,8 +73,16 @@ unsafe extern "system" fn appbar_subclass_proc(
                 } else {
                     show_window_no_activate(key);
                 }
+                notified = true;
             }
             _ => {}
+        }
+        if notified {
+            // Clone the callback and release the lock before invoking it (non-blocking).
+            let wake = shared.wake.lock().clone();
+            if let Some(wake) = wake {
+                wake();
+            }
         }
         return windows::Win32::Foundation::LRESULT(0);
     }
@@ -116,6 +130,58 @@ pub fn apply_overlay_window_styles(hwnd: isize) {
         SET_WINDOW_POS_FLAGS(SWP_NOMOVE.0 | SWP_NOSIZE.0 | SWP_NOACTIVATE.0 | SWP_FRAMECHANGED.0);
     unsafe {
         let _ = SetWindowPos(handle, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+    }
+}
+
+/// Applies `WS_EX_TOOLWINDOW | WS_EX_TOPMOST` for the launcher window and explicitly clears
+/// `WS_EX_NOACTIVATE` so the overlay can receive keyboard focus.
+pub fn apply_launcher_window_styles(hwnd: isize) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetWindowLongPtrW, HWND_TOPMOST, SET_WINDOW_POS_FLAGS, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    };
+    if hwnd == 0 {
+        return;
+    }
+    let handle = raw_hwnd(hwnd);
+    let current = unsafe { GetWindowLongPtrW(handle, GWL_EXSTYLE) };
+    let wanted = (WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0) as isize;
+    let cleared = WS_EX_NOACTIVATE.0 as isize;
+    let updated = (current | wanted) & !cleared;
+    if updated != current {
+        unsafe {
+            SetWindowLongPtrW(handle, GWL_EXSTYLE, updated);
+        }
+    }
+    let flags =
+        SET_WINDOW_POS_FLAGS(SWP_NOMOVE.0 | SWP_NOSIZE.0 | SWP_NOACTIVATE.0 | SWP_FRAMECHANGED.0);
+    unsafe {
+        let _ = SetWindowPos(handle, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+    }
+}
+
+/// Shows a hidden launcher window with `SW_SHOW` and re-asserts topmost Z-order so it can be
+/// activated and receive keyboard input.
+pub fn show_window_activate(hwnd: isize) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HWND_TOPMOST, SET_WINDOW_POS_FLAGS, SW_SHOW, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+        ShowWindow,
+    };
+    if hwnd == 0 {
+        return;
+    }
+    unsafe {
+        let _ = ShowWindow(raw_hwnd(hwnd), SW_SHOW);
+        let _ = SetWindowPos(
+            raw_hwnd(hwnd),
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SET_WINDOW_POS_FLAGS(SWP_NOMOVE.0 | SWP_NOSIZE.0),
+        );
     }
 }
 
@@ -216,6 +282,7 @@ impl AppBarController {
             original_wndproc: AtomicIsize::new(0),
             pos_changed: AtomicBool::new(false),
             fullscreen_occluded: AtomicBool::new(false),
+            wake: Mutex::new(None),
         });
         let original = unsafe { GetWindowLongPtrW(raw_hwnd(hwnd), GWLP_WNDPROC) };
         shared.original_wndproc.store(original, Ordering::SeqCst);
@@ -235,6 +302,13 @@ impl AppBarController {
         };
         controller.apply_position();
         Ok(controller)
+    }
+
+    /// Installs a non-blocking wake callback invoked from the subclassed `WndProc` whenever
+    /// `ABN_POSCHANGED` or `ABN_FULLSCREENAPP` arrives, so the UI thread runs `sync_appbar`
+    /// immediately instead of waiting for an unrelated tick.
+    pub fn set_wake_callback(&self, wake: Arc<dyn Fn() + Send + Sync>) {
+        *self.shared.wake.lock() = Some(wake);
     }
 
     /// Whether `ABN_POSCHANGED` arrived since the last call.

@@ -136,6 +136,8 @@ enum UiEvent {
     LauncherResults(LauncherResults),
     Diagnostic(DiagnosticEvent),
     ToggleLauncher,
+    /// AppBar `WndProc` received `ABN_POSCHANGED` / `ABN_FULLSCREENAPP`.
+    AppBarChanged,
 }
 
 struct SignalState {
@@ -346,7 +348,19 @@ fn handle_ui_events(app: &mut App, events: Vec<UiEvent>) {
                     let _ = handle.update(app, |view, window, cx| view.toggle(window, cx));
                 }
             }
+            UiEvent::AppBarChanged => {
+                // Run `sync_appbar` immediately instead of waiting for an unrelated tick.
+                bar_dirty = true;
+            }
         }
+    }
+
+    // Reclaim icon textures evicted from the LRU cache from every GPUI window atlas.
+    // `take_evicted` releases the IconCache mutex before returning; `App::drop_image`
+    // ignores windows that are already closing.
+    let evicted = app.update_global::<ShellGlobal, _>(|global, _| global.icons.take_evicted());
+    for image in evicted {
+        app.drop_image(image, None);
     }
 
     let bar_handle = app.update_global::<ShellGlobal, _>(|global, _| *global.bar_window.lock());
@@ -467,7 +481,7 @@ fn spawn_runtime_tasks(cx: &mut App, signal: Arc<UiSignal>) {
 
         let launcher_hwnd = launcher_hwnd_slot.load(Ordering::SeqCst);
         if launcher_hwnd != 0 {
-            appbar::apply_overlay_window_styles(launcher_hwnd);
+            appbar::apply_launcher_window_styles(launcher_hwnd);
         }
         cx.update(|app| {
             app.update_global::<ShellGlobal, _>(|global, _| {
@@ -519,13 +533,19 @@ pub fn run(cli: Cli) -> ExitCode {
     let channels = create_channels();
     let (theme_tx, theme_rx) = theme_channel();
     let theme_generation = initial_theme.generation;
-    let theme_watcher = match ThemeWatcher::start(theme_path.clone(), theme_generation, theme_tx) {
-        Ok(watcher) => Some(watcher),
-        Err(diagnostic) => {
-            startup_diagnostics.push(diagnostic);
-            None
-        }
-    };
+    let theme_watcher: Option<Arc<ThemeWatcher>> =
+        match ThemeWatcher::start(theme_path.clone(), theme_generation, theme_tx) {
+            Ok(watcher) => Some(Arc::new(watcher)),
+            Err(diagnostic) => {
+                startup_diagnostics.push(diagnostic);
+                None
+            }
+        };
+    let theme_reload_trigger: Option<Arc<dyn Fn() + Send + Sync>> =
+        theme_watcher.as_ref().map(|watcher| {
+            let watcher = Arc::clone(watcher);
+            Arc::new(move || watcher.trigger_reload()) as Arc<dyn Fn() + Send + Sync>
+        });
 
     let (wake_tx, wake_rx) = crossbeam_channel::unbounded::<()>();
     let (hotkey_tx, hotkey_rx) = bounded::<()>(4);
@@ -570,6 +590,7 @@ pub fn run(cli: Cli) -> ExitCode {
         os_caps,
     );
     global.install_backend(Some(backend));
+    global.install_theme_reload_trigger(theme_reload_trigger);
     for diagnostic in &startup_diagnostics {
         tracing::warn!(
             code = %diagnostic.code,
@@ -581,6 +602,10 @@ pub fn run(cli: Cli) -> ExitCode {
     }
 
     let signal = Arc::new(UiSignal::new());
+    global.install_appbar_wake({
+        let signal = Arc::clone(&signal);
+        Arc::new(move || signal.push(UiEvent::AppBarChanged))
+    });
     let pump_handle = spawn_pump_thread(
         Arc::clone(&signal),
         wake_rx,

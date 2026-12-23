@@ -1,4 +1,4 @@
-//! Hidden message-only window and Win32 backend event loop.
+//! Hidden top-level broadcast window and Win32 backend event loop.
 //!
 //! Message ids handled by the hidden window:
 //! - `WM_APP_CMD_WAKE` (`WM_APP + 2`): command queue / shutdown wake-up
@@ -7,12 +7,15 @@
 //! - `WM_POWERBROADCAST`: power status changed
 //! - `WM_TIMER`: 1000 ms clock tick
 //! - `RegisterWindowMessageW("TaskbarCreated")`: Explorer restarted
+//!
+//! The window is an unshown `WS_POPUP` top-level window (not `HWND_MESSAGE`) so Windows
+//! delivers `HWND_BROADCAST` messages such as `TaskbarCreated` and `WM_DISPLAYCHANGE`.
 
 use crate::app_index::{
     AppIndex, SearchWorker, default_cache_path, launch_entry, load_or_build_entries,
     scan_start_menu_entries,
 };
-use crate::audio::{AudioController, WM_APP_AUDIO_CHANGED};
+use crate::audio::{AUDIO_EVENT_VOLUME_CHANGED, AudioController, WM_APP_AUDIO_CHANGED};
 use crate::clock::read_clock;
 use crate::commands::{CommandContext, dispatch};
 use crate::explorer_bar::ExplorerTaskbarGuard;
@@ -43,12 +46,13 @@ pub const TIMER_CLOCK_TICK_MS: u32 = 1000;
 const DIRTY_COMMANDS: u32 = 1 << 0;
 const DIRTY_WINDOWS: u32 = 1 << 1;
 const DIRTY_MONITORS: u32 = 1 << 2;
-const DIRTY_AUDIO: u32 = 1 << 3;
+const DIRTY_AUDIO_VOLUME: u32 = 1 << 3;
 const DIRTY_POWER: u32 = 1 << 4;
 const DIRTY_NETWORK: u32 = 1 << 5;
 const DIRTY_CLOCK: u32 = 1 << 6;
 const DIRTY_TIMER: u32 = 1 << 7;
 const DIRTY_TASKBAR: u32 = 1 << 8;
+const DIRTY_AUDIO_DEVICE: u32 = 1 << 9;
 
 /// Parameters passed to the backend thread.
 pub struct BackendLoopParams {
@@ -88,7 +92,13 @@ unsafe extern "system" fn wnd_proc(
                 state.dirty.fetch_or(DIRTY_COMMANDS, Ordering::SeqCst);
                 true
             } else if message == WM_APP_AUDIO_CHANGED {
-                state.dirty.fetch_or(DIRTY_AUDIO, Ordering::SeqCst);
+                let flag = if wparam.0 == AUDIO_EVENT_VOLUME_CHANGED {
+                    DIRTY_AUDIO_VOLUME
+                } else {
+                    // AUDIO_EVENT_DEVICE_CHANGED (or unknown): full endpoint rebind.
+                    DIRTY_AUDIO_DEVICE
+                };
+                state.dirty.fetch_or(flag, Ordering::SeqCst);
                 true
             } else if message == WM_DISPLAYCHANGE {
                 state
@@ -246,10 +256,10 @@ pub fn run_backend_loop(params: BackendLoopParams) {
     use windows::Win32::Graphics::Gdi::HBRUSH;
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, HCURSOR, HICON,
-        HWND_MESSAGE, KillTimer, MSG, PM_REMOVE, PeekMessageW, QS_ALLINPUT, RegisterClassExW,
-        SetTimer, SetWindowLongPtrW, TranslateMessage, UnregisterClassW, WINDOW_EX_STYLE,
-        WINDOW_STYLE, WNDCLASS_STYLES, WNDCLASSEXW,
+        CreateWindowExW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, HCURSOR, HICON, KillTimer,
+        MSG, PM_REMOVE, PeekMessageW, QS_ALLINPUT, RegisterClassExW, SetTimer, SetWindowLongPtrW,
+        TranslateMessage, UnregisterClassW, WINDOW_EX_STYLE, WNDCLASS_STYLES, WNDCLASSEXW,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
     };
     use windows::core::PCWSTR;
 
@@ -276,7 +286,9 @@ pub fn run_backend_loop(params: BackendLoopParams) {
         }
     };
 
-    // --- Hidden message-only window ---------------------------------------
+    // --- Hidden top-level broadcast window --------------------------------
+    // Unshown 0x0 WS_POPUP top-level window (not HWND_MESSAGE) so HWND_BROADCAST
+    // messages (TaskbarCreated, WM_DISPLAYCHANGE, WM_POWERBROADCAST) are delivered.
     let dirty = Arc::new(AtomicU32::new(0));
     let taskbar_created_message = register_taskbar_created_message();
     let class_name = unique_class_name();
@@ -316,15 +328,15 @@ pub fn run_backend_loop(params: BackendLoopParams) {
     }
     let hwnd = match unsafe {
         CreateWindowExW(
-            WINDOW_EX_STYLE(0),
+            WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0),
             PCWSTR(class_name_wide.as_ptr()),
             PCWSTR(window_title_wide.as_ptr()),
-            WINDOW_STYLE(0),
+            WS_POPUP,
             0,
             0,
             0,
             0,
-            Some(HWND_MESSAGE),
+            None,
             None,
             Some(hinstance),
             None,
@@ -458,8 +470,18 @@ pub fn run_backend_loop(params: BackendLoopParams) {
         if pending & DIRTY_MONITORS != 0 {
             current.monitors = enumerate_monitors();
         }
-        if pending & DIRTY_AUDIO != 0 {
-            let diagnostics = audio.refresh();
+        let mut audio_device_refreshed = false;
+        if pending & DIRTY_AUDIO_DEVICE != 0 {
+            let diagnostics = audio.refresh_device();
+            for diagnostic in diagnostics {
+                emit_diagnostic(diagnostic, &mut current, &diag_tx);
+            }
+            audio_device_refreshed = true;
+        }
+        // In-place volume/mute read (no callback teardown) unless a device rebind already
+        // refreshed the endpoint in this tick.
+        if pending & DIRTY_AUDIO_VOLUME != 0 && !audio_device_refreshed {
+            let diagnostics = audio.refresh_volume();
             for diagnostic in diagnostics {
                 emit_diagnostic(diagnostic, &mut current, &diag_tx);
             }
@@ -484,8 +506,8 @@ pub fn run_backend_loop(params: BackendLoopParams) {
             current.clock = read_clock();
             current.battery = read_battery_state();
             current.network = read_network_state();
-            // Message-only windows do not receive WM_DISPLAYCHANGE broadcasts, so the 1 s
-            // tick also refreshes the monitor topology (publish-only-on-change dedupes it).
+            // Lightweight fallback in case a display-change broadcast is missed; the
+            // publish-only-on-change check dedupes unchanged topology.
             current.monitors = enumerate_monitors();
             if poll_fallback {
                 refresh_windows(&mut current);

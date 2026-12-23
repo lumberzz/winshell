@@ -28,13 +28,14 @@ impl BarView {
     /// Builds the bar view for `window`; registers the AppBar when configured.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hwnd = extract_hwnd(window).unwrap_or(0);
-        let (os_caps, config, theme, snapshot) = {
+        let (os_caps, config, theme, snapshot, appbar_wake) = {
             let global = cx.global::<ShellGlobal>();
             (
                 global.os_caps,
                 global.config.clone(),
                 global.theme_arc(),
                 global.snapshot_arc(),
+                global.appbar_wake_handle(),
             )
         };
         if hwnd != 0 {
@@ -66,6 +67,9 @@ impl BarView {
                 let height_px = (theme.bar_height_px * primary.dpi_scale).round().max(1.0) as i32;
                 match AppBarController::register(hwnd, config.bar_edge, height_px, bounds) {
                     Ok(controller) => {
+                        if let Some(wake) = appbar_wake.clone() {
+                            controller.set_wake_callback(wake);
+                        }
                         appbar = Some(controller);
                         used_bounds = Some(bounds);
                     }
@@ -165,7 +169,15 @@ impl BarView {
             WidgetAction::ToggleMute => self.send_command(ShellCommand::ToggleMute, cx),
             WidgetAction::VolumeUp => self.send_command(ShellCommand::AdjustVolume(0.05), cx),
             WidgetAction::VolumeDown => self.send_command(ShellCommand::AdjustVolume(-0.05), cx),
-            WidgetAction::ReloadTheme => self.send_command(ShellCommand::ReloadTheme, cx),
+            WidgetAction::ReloadTheme => {
+                let triggered =
+                    cx.update_global::<ShellGlobal, _>(|global, _| global.trigger_theme_reload());
+                if !triggered {
+                    tracing::warn!(
+                        "ReloadTheme requested but no theme watcher trigger is installed"
+                    );
+                }
+            }
             WidgetAction::Shutdown => {
                 self.send_command(ShellCommand::Shutdown, cx);
                 cx.update_global::<ShellGlobal, _>(|global, _| {
@@ -212,7 +224,14 @@ impl BarView {
 }
 
 impl Render for BarView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Reclaim evicted icon textures from the GPUI atlas (the cache mutex is released
+        // inside `take_evicted` before `drop_image` is called).
+        let evicted = cx.update_global::<ShellGlobal, _>(|global, _| global.icons.take_evicted());
+        for image in evicted {
+            let _ = window.drop_image(image);
+        }
+
         let (theme, snapshot) = {
             let global = cx.global::<ShellGlobal>();
             (global.theme_arc(), global.snapshot_arc())

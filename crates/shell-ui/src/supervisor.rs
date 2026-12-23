@@ -2,7 +2,6 @@
 //! crashes, and restarts the child up to 3 times inside a rolling 30-second window.
 
 use crate::cli::Cli;
-use shell_state::ErrorCode;
 use std::collections::VecDeque;
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
@@ -55,8 +54,11 @@ impl Default for RestartBudget {
 }
 
 fn exit_code_from_i32(code: i32) -> ExitCode {
-    let clamped = code.clamp(0, 255) as u8;
-    ExitCode::from(clamped)
+    match code {
+        0 => ExitCode::SUCCESS,
+        1..=255 => ExitCode::from(code as u8),
+        _ => ExitCode::from(1),
+    }
 }
 
 /// Runs the supervisor loop until the child exits successfully or the restart budget is spent.
@@ -94,8 +96,10 @@ pub fn run_supervisor(cli: &Cli) -> ExitCode {
         let now = Instant::now();
         if !budget.try_record(now) {
             tracing::error!(
-                code = %ErrorCode::EWin32ComInit,
-                "winshell child exited with code {exit_code}; restart limit ({MAX_RESTARTS} in {}s) exceeded",
+                exit_code,
+                max_restarts = MAX_RESTARTS,
+                window_secs = RESTART_WINDOW.as_secs(),
+                "winshell child exited with code {exit_code}; restart limit ({MAX_RESTARTS} restarts in {}s) exceeded",
                 RESTART_WINDOW.as_secs()
             );
             eprintln!(
@@ -135,9 +139,13 @@ mod tests {
 
     #[test]
     fn exit_codes_are_clamped_to_valid_range() {
+        // Only a literal 0 maps to success; crash/NTSTATUS codes must never return 0.
         assert_eq!(exit_code_from_i32(0), ExitCode::SUCCESS);
+        assert_eq!(exit_code_from_i32(1), ExitCode::from(1));
         assert_eq!(exit_code_from_i32(2), ExitCode::from(2));
-        assert_eq!(exit_code_from_i32(300), ExitCode::from(255));
-        assert_eq!(exit_code_from_i32(-5), ExitCode::from(0));
+        assert_eq!(exit_code_from_i32(255), ExitCode::from(255));
+        assert_eq!(exit_code_from_i32(300), ExitCode::from(1));
+        assert_eq!(exit_code_from_i32(-5), ExitCode::from(1));
+        assert_eq!(exit_code_from_i32(-1073741819), ExitCode::from(1));
     }
 }

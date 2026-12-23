@@ -36,6 +36,7 @@ pub fn theme_channel() -> (Sender<ThemeEvent>, Receiver<ThemeEvent>) {
 /// Watches a theme file's parent directory and emits recompiled themes.
 pub struct ThemeWatcher {
     stop_tx: Sender<()>,
+    raw_tx: Sender<()>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     path: PathBuf,
@@ -131,6 +132,7 @@ impl ThemeWatcher {
 
         Ok(Self {
             stop_tx,
+            raw_tx,
             stop,
             thread: Some(thread),
             path,
@@ -140,6 +142,14 @@ impl ThemeWatcher {
     /// The watched theme path.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Triggers an immediate (debounced) recompile of the watched theme file.
+    ///
+    /// Non-blocking: if the bounded event queue is already full the request is coalesced
+    /// away because the worker is already scheduled to recompile.
+    pub fn trigger_reload(&self) {
+        let _ = self.raw_tx.try_send(());
     }
 
     /// Requests the watcher thread to stop and waits for it to exit.

@@ -141,6 +141,27 @@ fn watcher_reports_broken_themes_and_increments_generation_on_success() {
 }
 
 #[test]
+fn manual_trigger_reload_recompiles_without_filesystem_change() {
+    let dir = unique_temp_dir("watcher-manual-trigger");
+    fs::create_dir_all(&dir).expect("create temp theme directory");
+    let path = dir.join("theme.ron");
+    fs::write(&path, theme_ron("Trigger v1")).expect("write initial theme");
+
+    let initial = compile_file(&path, 1).expect("initial theme compiles");
+    assert_eq!(initial.generation, 1);
+
+    let (tx, rx) = theme_channel();
+    let watcher = ThemeWatcher::start(&path, 1, tx).expect("watcher starts");
+    watcher.trigger_reload();
+    let compiled = wait_for_compiled(&rx);
+    assert_eq!(compiled.generation, 2);
+    assert_eq!(compiled.name.as_str(), "Trigger v1");
+
+    watcher.stop();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn watcher_retries_transient_io_failure_and_emits_io_diagnostic_when_file_disappears() {
     let dir = unique_temp_dir("watcher-missing-file");
     fs::create_dir_all(&dir).expect("create temp theme directory");

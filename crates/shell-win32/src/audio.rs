@@ -161,8 +161,8 @@ impl AudioController {
         self.state.clone()
     }
 
-    /// Re-binds the default render endpoint after a device/volume notification.
-    pub fn refresh(&mut self) -> Vec<DiagnosticEvent> {
+    /// Re-binds the default render endpoint after a device notification.
+    pub fn refresh_device(&mut self) -> Vec<DiagnosticEvent> {
         match self.bind_default_endpoint() {
             Ok(()) => Vec::new(),
             Err(reason) => vec![DiagnosticEvent::now(
@@ -171,6 +171,32 @@ impl AudioController {
                 "audio",
             )],
         }
+    }
+
+    /// Refreshes volume and mute state in place on the existing endpoint without tearing
+    /// down callbacks or recreating COM interfaces.
+    ///
+    /// Falls back to a full [`Self::refresh_device`] rebind only when a COM call fails (for
+    /// example `AUDCLNT_E_DEVICE_INVALIDATED` after an endpoint is unplugged).
+    pub fn refresh_volume(&mut self) -> Vec<DiagnosticEvent> {
+        let readings = self
+            .endpoint
+            .as_ref()
+            .map(|endpoint| unsafe { (endpoint.GetMasterVolumeLevelScalar(), endpoint.GetMute()) });
+        let Some((volume_result, mute_result)) = readings else {
+            return self.refresh_device();
+        };
+        let (Ok(volume), Ok(muted)) = (volume_result, mute_result) else {
+            return self.refresh_device();
+        };
+        self.state.volume = if volume.is_finite() {
+            volume.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.state.muted = muted.as_bool();
+        self.state.available = true;
+        Vec::new()
     }
 
     fn endpoint_error(&self, action: &str) -> DiagnosticEvent {

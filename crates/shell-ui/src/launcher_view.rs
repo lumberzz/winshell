@@ -49,7 +49,7 @@ impl LauncherView {
             if hidden {
                 appbar::hide_window(hwnd);
             } else {
-                appbar::show_window_no_activate(hwnd);
+                appbar::show_window_activate(hwnd);
             }
         }
     }

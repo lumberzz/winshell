@@ -41,6 +41,10 @@ pub struct ShellGlobal {
     pub launcher_open: AtomicBool,
     pub fullscreen_occluded: AtomicBool,
     pub shutdown_requested: AtomicBool,
+    /// Trigger closure for the active theme watcher (manual `ReloadTheme` button).
+    pub theme_reload_trigger: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// Non-blocking wake closure invoked from the AppBar `WndProc` subclass.
+    pub appbar_wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl Global for ShellGlobal {}
@@ -76,6 +80,8 @@ impl ShellGlobal {
             launcher_open: AtomicBool::new(false),
             fullscreen_occluded: AtomicBool::new(false),
             shutdown_requested: AtomicBool::new(false),
+            theme_reload_trigger: Mutex::new(None),
+            appbar_wake: Mutex::new(None),
         }
     }
 
@@ -139,5 +145,34 @@ impl ShellGlobal {
     /// Records that the launcher was opened/closed.
     pub fn set_launcher_open(&self, open: bool) {
         self.launcher_open.store(open, Ordering::SeqCst);
+    }
+
+    /// Installs the optional manual theme-reload trigger (from the active `ThemeWatcher`).
+    pub fn install_theme_reload_trigger(&self, trigger: Option<Arc<dyn Fn() + Send + Sync>>) {
+        *self.theme_reload_trigger.lock() = trigger;
+    }
+
+    /// Asks the active theme watcher to recompile immediately (debounced).
+    ///
+    /// Returns `false` when no watcher trigger is installed.
+    pub fn trigger_theme_reload(&self) -> bool {
+        let trigger = self.theme_reload_trigger.lock().clone();
+        match trigger {
+            Some(trigger) => {
+                trigger();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Installs the non-blocking AppBar wake callback (wired to the UI event signal).
+    pub fn install_appbar_wake(&self, wake: Arc<dyn Fn() + Send + Sync>) {
+        *self.appbar_wake.lock() = Some(wake);
+    }
+
+    /// Returns a clone of the AppBar wake callback, if installed.
+    pub fn appbar_wake_handle(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
+        self.appbar_wake.lock().clone()
     }
 }

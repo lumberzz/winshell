@@ -18,6 +18,8 @@ struct CacheInner {
     order: VecDeque<IconKey>,
     /// Keys with an in-flight icon request (prevents duplicate requests).
     pending: HashSet<IconKey>,
+    /// Images evicted from the LRU, awaiting `Window::drop_image` reclamation on the UI thread.
+    evicted: Vec<Arc<RenderImage>>,
 }
 
 /// Bounded LRU icon cache (capacity from `config.icon_cache_capacity`, clamped 32..=1024).
@@ -35,6 +37,7 @@ impl IconCache {
                 entries: HashMap::new(),
                 order: VecDeque::new(),
                 pending: HashSet::new(),
+                evicted: Vec::new(),
             }),
         }
     }
@@ -121,8 +124,10 @@ impl IconCache {
         if !inner.entries.contains_key(&bitmap.key)
             && inner.entries.len() >= inner.capacity
             && let Some(evicted_key) = inner.order.pop_front()
+            && let Some(evicted_image) = inner.entries.remove(&evicted_key)
         {
-            inner.entries.remove(&evicted_key);
+            // Keep the evicted image so the UI thread can reclaim its atlas entry.
+            inner.evicted.push(evicted_image);
         }
         if let Some(position) = inner.order.iter().position(|entry| *entry == bitmap.key) {
             inner.order.remove(position);
@@ -130,6 +135,14 @@ impl IconCache {
         inner.order.push_back(bitmap.key);
         inner.entries.insert(bitmap.key, Arc::clone(&render_image));
         Some(render_image)
+    }
+
+    /// Drains images evicted from the LRU cache since the last call.
+    ///
+    /// The caller (UI thread) passes each image to `Window::drop_image` / `App::drop_image`
+    /// after this method returns; the cache mutex is not held during atlas reclamation.
+    pub fn take_evicted(&self) -> Vec<Arc<RenderImage>> {
+        core::mem::take(&mut self.inner.lock().evicted)
     }
 
     /// Number of in-flight icon requests (used by tests).
@@ -184,6 +197,16 @@ mod tests {
             "touched entry should remain"
         );
         assert!(cache.get(IconKey(100)).is_some());
+        // Exactly the evicted key is queued for GPUI atlas reclamation, then the queue empties.
+        let evicted = cache.take_evicted();
+        assert_eq!(evicted.len(), 1);
+        assert!(cache.take_evicted().is_empty());
+        // No eviction happens below capacity.
+        let small = IconCache::new(32);
+        for key in 0..10u64 {
+            assert!(small.insert_bitmap(&bitmap(key, 2, 2)).is_some());
+        }
+        assert!(small.take_evicted().is_empty());
     }
 
     #[test]
