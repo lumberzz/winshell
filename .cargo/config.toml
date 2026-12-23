@@ -1,0 +1,6 @@
+# WinShell workspace Cargo configuration.
+# Uses the default MSVC linker settings from the pinned toolchain
+# (`x86_64-pc-windows-msvc` / `aarch64-pc-windows-msvc`).
+# `[build] jobs` is intentionally left to the default.
+[net]
+git-fetch-with-cli = true

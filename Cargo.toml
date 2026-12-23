@@ -1,0 +1,67 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/shell-state",
+    "crates/shell-theme",
+    "crates/shell-win32",
+    "crates/shell-ui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.dependencies]
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
+raw-window-handle = "0.6.2"
+windows = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_NetworkListManager",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Power",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_System_Variant",
+    "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows-core = "0.101.0"
+windows-version = "0.101.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+ron = "0.12.3"
+thiserror = "2.0.21"
+bitflags = "2.13.2"
+arc-swap = "1.9.5"
+crossbeam-channel = "0.5.17"
+notify = "9.0.1"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter", "fmt", "json"] }
+clap = { version = "4.6.10", features = ["derive"] }
+smol_str = { version = "0.3.7", features = ["serde"] }
+dirs = "7.0.0"
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+nucleo-matcher = "0.3.1"
+parking_lot = "0.13.0"

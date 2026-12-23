@@ -1,0 +1,19 @@
+[package]
+name = "shell-theme"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+shell-state = { path = "../shell-state" }
+serde.workspace = true
+serde_json.workspace = true
+ron.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+smol_str.workspace = true
+notify.workspace = true
+crossbeam-channel.workspace = true
